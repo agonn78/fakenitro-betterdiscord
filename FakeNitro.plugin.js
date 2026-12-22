@@ -9,6 +9,15 @@
  */
 // Fork local modifie par agonn - base sur FakeNitro (stream quality adapte de Vencord/YABDP4Nitro).
 
+const FAKE_NITRO_DEBUG = false;
+const CALLER_NAME = "FakeNitro";
+const BOOST_MONTH_LEVELS = ["1", "2", "3", "6", "9", "12", "15", "18", "24"];
+const PREMIUM_CHECK_METHODS = [
+    "isPremium", "isPremiumAtLeast", "isNitroOrBetter", "isNitroPremium",
+    "isNitroBasic", "isNitroClassic", "canUseCustomStatus",
+    "canUsePremiumFeatures", "canUseCustomStatusEverywhere", "isNitroUser"
+];
+
 const config = {
     info: {
         name: "FakeNitro",
@@ -104,7 +113,7 @@ module.exports = class FakeNitro {
             }
 
             // Clean up patches safely
-            BdApi.Patcher.unpatchAll("FakeNitro");
+            BdApi.Patcher.unpatchAll(CALLER_NAME);
 
             // Reset user object safely
             const UserStore = this.modules?.UserStore;
@@ -126,37 +135,45 @@ module.exports = class FakeNitro {
         if (this.initialized) return;
 
         try {
-            // Basic modules that we absolutely need
-            const requiredModules = {
-                UserStore: BdApi.Webpack.getModule(m => m?.getCurrentUser)
+            // Resolution centralisee des modules Discord (une recherche par module)
+            const resolvedModules = {
+                currentUserStore: BdApi.Webpack.getModule(m => m?.getCurrentUser),
+                premiumUtils: BdApi.Webpack.getModule(m => m?.isPremium),
+                nitroUtils: BdApi.Webpack.getModule(m => m?.isNitroUser),
+                premiumStatus: BdApi.Webpack.getModule(m => m?.canUseCustomStatus),
+                premiumFeatures: BdApi.Webpack.getModule(m => m?.canUsePremiumFeatures),
+                emojiModule: BdApi.Webpack.getModule(m => m?.getCustomEmojiById),
+                uploadModule: BdApi.Webpack.getModule(m => m?.getMaxFileSize),
+                badgeModule: BdApi.Webpack.getModule(m => m?.default?.getBadges || m?.getBadges),
+                userProfileStore: BdApi.Webpack.getModule(m => m?.getUserProfile),
+                fluxDispatcher: BdApi.Webpack.getModule(m => m?.dispatch && m?.subscribe)
             };
 
-            // Check if essential modules are available
-            if (!requiredModules.UserStore) {
+            if (!resolvedModules.currentUserStore) {
                 console.error("FakeNitro: Missing UserStore module");
                 return;
             }
 
-            this.modules = requiredModules;
+            this.modules = resolvedModules;
 
             // Apply patches in order
-            this.safelyPatchPremiumType();
-            this.safelyPatchEmojis();
-            this.safelyPatchUpload();
-            this.safelyPatchBadges();
-            this.safelyPatchStreamQuality();
+            this._patchPremiumEntitlements();
+            this._patchEmojiEntitlements();
+            this._patchUploadLimit();
+            this._patchProfileBadges();
+            this._patchStreamQuality();
 
             if (this.getSettings().rotateBadges) {
-                this.safelyStartRotation();
+                this._startBadgeRotation();
             }
 
             // Force Discord to update
-            const Dispatcher = BdApi.Webpack.getModule(m => m?.dispatch && m?.subscribe);
-            if (Dispatcher) {
+            const fluxDispatcher = this.modules.fluxDispatcher;
+            if (fluxDispatcher) {
                 try {
-                    Dispatcher.dispatch({
+                    fluxDispatcher.dispatch({
                         type: "USER_PROFILE_UPDATE",
-                        user: this.modules.UserStore.getCurrentUser()
+                        user: this.modules.currentUserStore.getCurrentUser()
                     });
                 } catch (e) { console.warn("FakeNitro: dispatch ignore -", e.message); }
             }
@@ -168,26 +185,28 @@ module.exports = class FakeNitro {
         }
     }
 
-    safelyPatchPremiumType() {
+    _patchPremiumEntitlements() {
         try {
-            const UserStore = this.modules.UserStore;
-            if (!UserStore) return;
+            const currentUserStore = this.modules.currentUserStore;
+            if (!currentUserStore) return;
 
             // Create a premium handler that always returns true
             const premiumHandler = () => true;
 
             // Patch user object using a safer method
-            BdApi.Patcher.after("FakeNitro", UserStore, "getCurrentUser", (_, __, ret) => {
-                if (!ret) return ret;
+            const wrapperCache = new WeakMap();
+            BdApi.Patcher.after(CALLER_NAME, currentUserStore, "getCurrentUser", (_thisArg, _args, user) => {
+                if (!user) return user;
+                if (wrapperCache.has(user)) return wrapperCache.get(user);
 
                 // Create a safe wrapper that preserves the original object
-                const wrapper = Object.create(ret);
+                const wrapper = Object.create(user);
 
                 // Add our premium properties to the wrapper
                 Object.defineProperties(wrapper, {
                     premiumType: { get: () => 2, configurable: true },
                     premium: { get: () => true, configurable: true },
-                    flags: { get: () => (ret.flags || 0) | 256, configurable: true }
+                    flags: { get: () => (user.flags || 0) | 256, configurable: true }
                 });
 
                 // Add methods safely
@@ -199,40 +218,27 @@ module.exports = class FakeNitro {
                 wrapper.isNitroClassic = premiumHandler;
                 wrapper.getPremiumUsageFlags = () => 127;
 
+                wrapperCache.set(user, wrapper);
                 return wrapper;
             });
 
-            // Find all premium-related modules
-            const modules = {
-                PremiumUtils: BdApi.Webpack.getModule(m => m?.isPremium),
-                NitroUtils: BdApi.Webpack.getModule(m => m?.isNitroUser),
-                PremiumStatus: BdApi.Webpack.getModule(m => m?.canUseCustomStatus),
-                PremiumFeatures: BdApi.Webpack.getModule(m => m?.canUsePremiumFeatures)
-            };
+            const premiumModules = [
+                this.modules.premiumUtils,
+                this.modules.nitroUtils,
+                this.modules.premiumStatus,
+                this.modules.premiumFeatures
+            ];
 
             // Patch each module's prototype instead of the module directly
-            Object.values(modules).forEach(module => {
+            premiumModules.forEach(module => {
                 if (!module) return;
                 
                 const prototype = Object.getPrototypeOf(module);
                 if (!prototype) return;
 
-                const premiumMethods = [
-                    "isPremium",
-                    "isPremiumAtLeast",
-                    "isNitroOrBetter",
-                    "isNitroPremium",
-                    "isNitroBasic",
-                    "isNitroClassic",
-                    "canUseCustomStatus",
-                    "canUsePremiumFeatures",
-                    "canUseCustomStatusEverywhere",
-                    "isNitroUser"
-                ];
-
-                premiumMethods.forEach(method => {
+                PREMIUM_CHECK_METHODS.forEach(method => {
                     if (prototype[method]) {
-                        BdApi.Patcher.after("FakeNitro", prototype, method, () => true);
+                        BdApi.Patcher.after(CALLER_NAME, prototype, method, () => true);
                     }
                 });
             });
@@ -248,204 +254,226 @@ module.exports = class FakeNitro {
         }
     }
 
-    safelyPatchEmojis() {
+    _patchEmojiEntitlements() {
         try {
-            const EmojiModule = BdApi.Webpack.getModule(m => m?.getCustomEmojiById);
-            if (!EmojiModule) return;
+            const emojiModule = this.modules.emojiModule;
+            if (!emojiModule) return;
 
-            const methods = ["canUseAnimatedEmojis", "canUseCustomEmojis"];
-            methods.forEach(method => {
-                if (typeof EmojiModule[method] === "function") {
-                    BdApi.Patcher.instead("FakeNitro", EmojiModule, method, () => true);
+            for (const method of ["canUseAnimatedEmojis", "canUseCustomEmojis"]) {
+                if (typeof emojiModule[method] === "function") {
+                    BdApi.Patcher.instead(CALLER_NAME, emojiModule, method, () => true);
                 }
-            });
+            }
         } catch (err) {
             console.error("Failed to patch emojis:", err);
         }
     }
 
-    safelyPatchUpload() {
+    _patchUploadLimit() {
         try {
-            const UploadModule = BdApi.Webpack.getModule(m => m?.getMaxFileSize);
-            if (!UploadModule) return;
+            const uploadModule = this.modules.uploadModule;
+            if (!uploadModule) return;
 
-            BdApi.Patcher.instead("FakeNitro", UploadModule, "getMaxFileSize", () => 
-                100 * 1024 * 1024 // 100MB
-            );
+            BdApi.Patcher.instead(CALLER_NAME, uploadModule, "getMaxFileSize", () => 100 * 1024 * 1024);
         } catch (err) {
             console.error("Failed to patch upload:", err);
         }
     }
 
-// Adapte du patch Vencord FakeNitro "enableStreamQualityBypass" (GPL-3.0, Vencord) :
-    // canStreamQuality / canUseHighVideoUploadQuality forces a true, et retrait
-    // runtime du verrouillage guildPremiumTier des options de stream si expose.
+
+
     // Qualite de stream Nitro : adapte de YABDP4Nitro (riolubruh, OSL-3.0)
     // et du patch Vencord FakeNitro (GPL-3.0). Trois points :
     //  1) validateur canStreamWithSettings force a true (declarations brutes)
     //  2) caps bitrate effaces sur Connection.updateVideoQuality (prototype)
     //  3) suppression de l'upsell dans le footer du modal Go Live
-    safelyPatchStreamQuality() {
-        const probeLines = [];
-        const probeLog = (msg) => {
-            probeLines.push(msg);
-            console.log(msg);
-            try { BdApi.Data.save("FakeNitro", "probe", probeLines.join("\n")); } catch (e) {}
+    _patchStreamQuality() {
+        const logStreamDebug = (message) => {
+            if (FAKE_NITRO_DEBUG) console.log(message);
         };
-        const getKey = (obj, fn) => {
-            if (!obj) return undefined;
-            for (const key in obj) {
-                try { if (fn(obj[key])) return { key, module: obj }; } catch (e) {}
+        let isValidatorPatched = false;
+        let isConnectionPatched = false;
+
+        const attemptStreamPatches = () => {
+            if (!isValidatorPatched) {
+                isValidatorPatched = this._patchStreamValidator(logStreamDebug);
             }
-            return undefined;
+            if (!isConnectionPatched) {
+                isConnectionPatched = this._patchStreamConnection(logStreamDebug);
+            }
+            logStreamDebug("stream attempt: validator=" + isValidatorPatched + " connection=" + isConnectionPatched);
+            return isValidatorPatched && isConnectionPatched;
         };
-        let validatorPatched = false;
-        let connPatched = false;
-        const tryPatch = () => {
-            let hits = 0;
-            if (!validatorPatched) {
-                try {
-                    const validatorMod = BdApi.Webpack.getBySource ? BdApi.Webpack.getBySource("canStreamWithSettings", { raw: true }) : null;
-                    let found = getKey(validatorMod?.declarations, f => typeof f === "function" && f.toString().includes("canStreamWithSettings"));
-                    if (!found) {
-                        const mod2 = BdApi.Webpack.getModule(m => {
-                            try { return Object.values(m || {}).some(f => typeof f === "function" && f.toString().includes("canStreamWithSettings")); } catch (e) { return false; }
-                        });
-                        found = getKey(mod2, f => typeof f === "function" && f.toString().includes("canStreamWithSettings"));
-                    }
-                    if (found) {
-                        BdApi.Patcher.instead("FakeNitro", found.module, found.key, () => true);
-                        validatorPatched = true;
-                        hits++;
-                        probeLog("validator canStreamWithSettings patche (cle " + found.key + ")");
-                    } else {
-                        probeLog("validator introuvable");
-                    }
-                } catch (e) { probeLog("validator FAIL: " + e.message); }
-            }
-            if (!connPatched) {
-                try {
-                    let ConnClass = null;
-                    try {
-                        const mod = BdApi.Webpack.Filters?.byPrototypeKeys
-                            ? BdApi.Webpack.getModule(BdApi.Webpack.Filters.byPrototypeKeys("updateVideoQuality"))
-                            : null;
-                        if (mod?.prototype?.updateVideoQuality) ConnClass = mod;
-                        else if (mod?.default?.prototype?.updateVideoQuality) ConnClass = mod.default;
-                    } catch (e) {}
-                    if (!ConnClass) {
-                        const mod2 = BdApi.Webpack.getModule(m => { try { return typeof m?.prototype?.updateVideoQuality === "function"; } catch (e) { return false; } });
-                        if (mod2?.prototype?.updateVideoQuality) ConnClass = mod2;
-                    }
-                    if (ConnClass) {
-                        BdApi.Patcher.before("FakeNitro", ConnClass.prototype, "updateVideoQuality", function() {
-                            try {
-                                const vqm = this.videoQualityManager;
-                                if (!vqm) return;
-                                const quality = { bitrateMax: null, bitrateMin: null, bitrateTarget: null };
-                                if (vqm.setGoliveQuality) vqm.setGoliveQuality(quality);
-                                if (this.context === "default" && vqm.setQualityOverwrite) vqm.setQualityOverwrite({ ...quality });
-                            } catch (e) {}
-                        });
-                        connPatched = true;
-                        hits++;
-                        probeLog("Connection.updateVideoQuality patche");
-                    } else {
-                        probeLog("Connection introuvable");
-                    }
-                } catch (e) { probeLog("Connection FAIL: " + e.message); }
-            }
-            probeLog("stream tryPatch hits=" + hits + " validator=" + validatorPatched + " conn=" + connPatched);
-            return hits;
-        };
-        try { tryPatch(); } catch (e) { console.error("FakeNitro: stream tryPatch initial -", e); }
-        let tries = 0;
-        this._streamSweepInterval = setInterval(() => {
-            tries++;
-            try { tryPatch(); } catch (e) {}
-            if ((validatorPatched && connPatched) || tries >= 24) {
-                if (this._streamSweepInterval) { clearInterval(this._streamSweepInterval); this._streamSweepInterval = null; }
-            }
-        }, 5000);
+
         try {
-            const LIVE_FILTER = BdApi.Webpack.Filters.bySource("GQgGHISKZ5aYqYeYhX9isDUHGw");
-            BdApi.Webpack.waitForModule(LIVE_FILTER).then(goLiveModule => {
-                if (!goLiveModule || typeof goLiveModule.default !== "function") {
-                    probeLog("GoLive module sans default, upsell non patche");
-                    return;
+            attemptStreamPatches();
+        } catch (err) {
+            console.error("FakeNitro: stream patches initial -", err);
+        }
+
+        if (!isValidatorPatched || !isConnectionPatched) {
+            let attempts = 0;
+            this._streamSweepInterval = setInterval(() => {
+                attempts++;
+                try { attemptStreamPatches(); } catch (err) {}
+                if ((isValidatorPatched && isConnectionPatched) || attempts >= 24) {
+                    if (this._streamSweepInterval) { clearInterval(this._streamSweepInterval); this._streamSweepInterval = null; }
                 }
-                BdApi.Patcher.after("FakeNitro", goLiveModule, "default", (_, [args], ret) => {
-                    try {
-                        const footer = BdApi.Utils.findInTree(ret, x => String(x?.className).startsWith("footer"));
-                        if (!footer) return ret;
-                        const footerContent = BdApi.Utils.findInTree(footer, x => String(x?.className).startsWith("footerContent"));
-                        if (!footerContent) return ret;
-                        if (Array.isArray(footer.children)) {
-                            footer.children = footer.children.filter(x => !String(x?.props?.className || "").startsWith("upsell"));
-                        }
-                        if (footerContent.children?.[1]?.props?.children) {
-                            footerContent.children[1].props.children = footerContent.children[1].props.children.filter(x => !String(x?.type?.toString?.() || "").includes("pill"));
-                        }
-                    } catch (e) {
-                        console.error("FakeNitro: upsell patch threw, modal left unmodified: " + e);
-                    }
-                    return ret;
-                });
-                probeLog("GoLive upsell patche");
-            }).catch(e => probeLog("GoLive waitForModule FAIL: " + e.message));
-        } catch (e) { probeLog("GoLive setup FAIL: " + e.message); }
+            }, 5000);
+        }
+
+        this._patchGoLiveUpsell(logStreamDebug);
     }
 
-    safelyPatchBadges() {
+    _findDeclarationKey(declarations, predicate) {
+        if (!declarations) return undefined;
+        for (const key in declarations) {
+            try {
+                if (predicate(declarations[key])) return { key, module: declarations };
+            } catch (err) {}
+        }
+        return undefined;
+    }
+
+    _patchStreamValidator(logStreamDebug) {
         try {
-            // Get the badge module directly
-            const BadgeModule = BdApi.Webpack.getModule(m => m?.default?.getBadges || m?.getBadges);
-            const UserProfileStore = BdApi.Webpack.getModule(m => m?.getUserProfile);
-            
-            // Patch the main badge getter
-            if (BadgeModule?.default) {
-                BdApi.Patcher.after("FakeNitro", BadgeModule.default, "getBadges", this._addBadges.bind(this));
-            } else if (BadgeModule) {
-                BdApi.Patcher.after("FakeNitro", BadgeModule, "getBadges", this._addBadges.bind(this));
+            const validatorModule = BdApi.Webpack.getBySource ? BdApi.Webpack.getBySource("canStreamWithSettings", { raw: true }) : null;
+            const matchesValidator = (candidate) => typeof candidate === "function" && candidate.toString().includes("canStreamWithSettings");
+            let found = this._findDeclarationKey(validatorModule?.declarations, matchesValidator);
+            if (!found) {
+                const fallbackModule = BdApi.Webpack.getModule(m => {
+                    try { return Object.values(m || {}).some(matchesValidator); } catch (err) { return false; }
+                });
+                found = this._findDeclarationKey(fallbackModule, matchesValidator);
+            }
+            if (!found) {
+                logStreamDebug("validator introuvable");
+                return false;
+            }
+            BdApi.Patcher.instead(CALLER_NAME, found.module, found.key, () => true);
+            logStreamDebug("validator canStreamWithSettings patche (cle " + found.key + ")");
+            return true;
+        } catch (err) {
+            logStreamDebug("validator FAIL: " + err.message);
+            return false;
+        }
+    }
+
+    _patchStreamConnection(logStreamDebug) {
+        try {
+            let connectionClass = null;
+            try {
+                const byPrototype = BdApi.Webpack.Filters?.byPrototypeKeys
+                    ? BdApi.Webpack.getModule(BdApi.Webpack.Filters.byPrototypeKeys("updateVideoQuality"))
+                    : null;
+                if (byPrototype?.prototype?.updateVideoQuality) connectionClass = byPrototype;
+                else if (byPrototype?.default?.prototype?.updateVideoQuality) connectionClass = byPrototype.default;
+            } catch (err) {}
+            if (!connectionClass) {
+                const fallbackModule = BdApi.Webpack.getModule(m => {
+                    try { return typeof m?.prototype?.updateVideoQuality === "function"; } catch (err) { return false; }
+                });
+                if (fallbackModule?.prototype?.updateVideoQuality) connectionClass = fallbackModule;
+            }
+            if (!connectionClass) {
+                logStreamDebug("Connection introuvable");
+                return false;
+            }
+            BdApi.Patcher.before(CALLER_NAME, connectionClass.prototype, "updateVideoQuality", function() {
+                try {
+                    const videoQualityManager = this.videoQualityManager;
+                    if (!videoQualityManager) return;
+                    const unrestrictedQuality = { bitrateMax: null, bitrateMin: null, bitrateTarget: null };
+                    if (videoQualityManager.setGoliveQuality) videoQualityManager.setGoliveQuality(unrestrictedQuality);
+                    if (this.context === "default" && videoQualityManager.setQualityOverwrite) {
+                        videoQualityManager.setQualityOverwrite({ ...unrestrictedQuality });
+                    }
+                } catch (err) {}
+            });
+            logStreamDebug("Connection.updateVideoQuality patche");
+            return true;
+        } catch (err) {
+            logStreamDebug("Connection FAIL: " + err.message);
+            return false;
+        }
+    }
+
+    _patchGoLiveUpsell(logStreamDebug) {
+        try {
+            const goLiveFilter = BdApi.Webpack.Filters.bySource("GQgGHISKZ5aYqYeYhX9isDUHGw");
+            BdApi.Webpack.waitForModule(goLiveFilter).then(goLiveModule => {
+                if (!goLiveModule || typeof goLiveModule.default !== "function") {
+                    logStreamDebug("GoLive module sans default, upsell non patche");
+                    return;
+                }
+                BdApi.Patcher.after(CALLER_NAME, goLiveModule, "default", (_thisArg, _args, renderedModal) => {
+                    try {
+                        const footer = BdApi.Utils.findInTree(renderedModal, node => String(node?.className).startsWith("footer"));
+                        if (!footer) return renderedModal;
+                        const footerContent = BdApi.Utils.findInTree(footer, node => String(node?.className).startsWith("footerContent"));
+                        if (!footerContent) return renderedModal;
+                        if (Array.isArray(footer.children)) {
+                            footer.children = footer.children.filter(node => !String(node?.props?.className || "").startsWith("upsell"));
+                        }
+                        const footerContentChildren = footerContent.children?.[1]?.props?.children;
+                        if (Array.isArray(footerContentChildren)) {
+                            footerContent.children[1].props.children = footerContentChildren.filter(node => !String(node?.type?.toString?.() || "").includes("pill"));
+                        }
+                    } catch (err) {
+                        console.error("FakeNitro: upsell patch threw, modal left unmodified: " + err);
+                    }
+                    return renderedModal;
+                });
+                logStreamDebug("GoLive upsell patche");
+            }).catch(err => logStreamDebug("GoLive waitForModule FAIL: " + err.message));
+        } catch (err) {
+            logStreamDebug("GoLive setup FAIL: " + err.message);
+        }
+    }
+
+    _patchProfileBadges() {
+        try {
+            const badgeModule = this.modules.badgeModule;
+            const userProfileStore = this.modules.userProfileStore;
+
+            if (badgeModule?.default) {
+                BdApi.Patcher.after(CALLER_NAME, badgeModule.default, "getBadges", this._addBadges.bind(this));
+            } else if (badgeModule) {
+                BdApi.Patcher.after(CALLER_NAME, badgeModule, "getBadges", this._addBadges.bind(this));
             }
 
-            // Patch profile store
-            if (UserProfileStore) {
-                BdApi.Patcher.after("FakeNitro", UserProfileStore, "getUserProfile", (_, [userId], ret) => {
-                    if (userId === this.modules.UserStore?.getCurrentUser()?.id) {
-                        if (!ret) ret = {};
-                        ret.premiumType = 2;
-                        ret.premiumSince = new Date(Date.now() - (365 * 24 * 60 * 60 * 1000));
-                        ret.nitroBoost = {
-                            months: parseInt(this.getSettings().boostMonths),
-                            active: true
-                        };
-                    }
-                    return ret;
+            if (userProfileStore) {
+                BdApi.Patcher.after(CALLER_NAME, userProfileStore, "getUserProfile", (_thisArg, [userId], profile) => {
+                    if (userId !== this.modules.currentUserStore?.getCurrentUser()?.id) return profile;
+                    const result = profile || {};
+                    result.premiumType = 2;
+                    result.premiumSince = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000);
+                    result.nitroBoost = {
+                        months: parseInt(this.getSettings().boostMonths),
+                        active: true
+                    };
+                    return result;
                 });
             }
 
-            // Force update after patching
             this._forceUpdateBadges();
         } catch (err) {
             console.error("Failed to patch badges:", err);
         }
     }
 
-    _addBadges(_, [user], ret) {
-        if (!this.getSettings().showBadges) return ret;
-        if (user?.id !== this.modules.UserStore?.getCurrentUser()?.id) return ret;
+    _addBadges(_thisArg, [user], badgesResult) {
+        if (!this.getSettings().showBadges) return badgesResult;
+        if (user?.id !== this.modules.currentUserStore?.getCurrentUser()?.id) return badgesResult;
 
-        const badges = Array.isArray(ret) ? ret : [];
-        const months = parseInt(this.getSettings().boostMonths);
+        const badges = Array.isArray(badgesResult) ? badgesResult : [];
+        const boostMonths = parseInt(this.getSettings().boostMonths);
 
-        // Add Nitro badges
         if (!badges.includes("premium")) badges.push("premium");
         if (!badges.includes("premium_early_supporter")) badges.push("premium_early_supporter");
 
-        // Add boost badge
-        if (months > 0) {
-            const boostBadge = `premium_guild_subscription_${months}`;
+        if (boostMonths > 0) {
+            const boostBadge = `premium_guild_subscription_${boostMonths}`;
             if (!badges.includes(boostBadge)) badges.push(boostBadge);
         }
 
@@ -453,33 +481,35 @@ module.exports = class FakeNitro {
     }
 
     _forceUpdateBadges() {
-        const Dispatcher = BdApi.Webpack.getModule(m => m?.dispatch);
-        if (!Dispatcher) return;
+        const fluxDispatcher = this.modules.fluxDispatcher;
+        if (!fluxDispatcher) return;
 
-        const currentUser = this.modules.UserStore?.getCurrentUser();
+        const currentUser = this.modules.currentUserStore?.getCurrentUser();
         if (!currentUser) return;
 
-        // Force multiple updates to ensure badges show
-        ["USER_PROFILE_UPDATE", "USER_BADGES_UPDATE", "PREMIUM_STATUS_UPDATE"].forEach(type => {
-            Dispatcher.dispatch({ type, user: currentUser });
-        });
+        for (const eventType of ["USER_PROFILE_UPDATE", "USER_BADGES_UPDATE", "PREMIUM_STATUS_UPDATE"]) {
+            try {
+                fluxDispatcher.dispatch({ type: eventType, user: currentUser });
+            } catch (err) {}
+        }
     }
 
-    safelyStartRotation() {
+    _startBadgeRotation() {
         try {
             if (this.badgeRotationInterval) {
                 clearInterval(this.badgeRotationInterval);
             }
 
-            const boostLevels = ["1", "2", "3", "6", "9", "12", "15", "18", "24"];
-            let currentIndex = boostLevels.indexOf(this.getSettings().boostMonths);
+            let currentIndex = BOOST_MONTH_LEVELS.indexOf(this.getSettings().boostMonths);
 
             this.badgeRotationInterval = setInterval(() => {
                 try {
-                    currentIndex = (currentIndex + 1) % boostLevels.length;
+                    currentIndex = (currentIndex + 1) % BOOST_MONTH_LEVELS.length;
                     const settings = this.getSettings();
-                    settings.boostMonths = boostLevels[currentIndex];
-                    this.saveSettings(settings);
+                    settings.boostMonths = BOOST_MONTH_LEVELS[currentIndex];
+                    BdApi.Data.save(CALLER_NAME, "settings", settings);
+                    this._settingsCache = settings;
+                    this._forceUpdateBadges();
                 } catch (err) {
                     console.error("Error in badge rotation:", err);
                     clearInterval(this.badgeRotationInterval);
@@ -490,44 +520,20 @@ module.exports = class FakeNitro {
         }
     }
 
-    patchProfileThemes() {
-        // Get profile modules
-        const ProfileUtils = BdApi.Webpack.getModule(m => m?.getUserProfile);
-        const ThemeUtils = BdApi.Webpack.getModule(m => m?.getUserTheme);
-        
-        if (ProfileUtils) {
-            BdApi.Patcher.after("FakeNitro", ProfileUtils, "getUserProfile", (_, [userId], ret) => {
-                if (userId === BdApi.Webpack.getModule(m => m?.getCurrentUser)?.getCurrentUser()?.id) {
-                    if (!ret) ret = {};
-                    ret.themeColors = {
-                        primaryColor: "#ff0000",
-                        accentColor: "#00ff00"
-                    };
-                    ret.premiumType = 2;
-                }
-                return ret;
-            });
-        }
-
-        if (ThemeUtils) {
-            BdApi.Patcher.instead("FakeNitro", ThemeUtils, "getUserTheme", () => ({
-                primaryColor: "#ff0000",
-                accentColor: "#00ff00",
-                backgroundGradient: true,
-                backgroundColors: ["#ff0000", "#00ff00", "#0000ff"]
-            }));
-        }
-    }
-
     getSettings() {
-        return Object.assign({}, config.defaultConfig.reduce((acc, curr) => {
-            acc[curr.id] = curr.value;
-            return acc;
-        }, {}), BdApi.Data.load("FakeNitro", "settings"));
+        if (!this._settingsCache) {
+            const defaults = config.defaultConfig.reduce((acc, curr) => {
+                acc[curr.id] = curr.value;
+                return acc;
+            }, {});
+            this._settingsCache = Object.assign({}, defaults, BdApi.Data.load(CALLER_NAME, "settings"));
+        }
+        return Object.assign({}, this._settingsCache);
     }
 
     saveSettings(settings) {
-        BdApi.Data.save("FakeNitro", "settings", settings);
+        BdApi.Data.save(CALLER_NAME, "settings", settings);
+        this._settingsCache = Object.assign({}, settings);
         this.stop();
         this.start();
     }
