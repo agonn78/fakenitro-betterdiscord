@@ -1,6 +1,6 @@
 # FakeNitro — BetterDiscord (fork agonn)
 
-Plugin BetterDiscord qui débloque côté client les avantages Nitro dans Discord : statut premium simulé, emojis/stickers du sélecteur, badges de profil, limite d'upload augmentée dans l'UI, thèmes de profil, et **stream en qualité Nitro** (déblocage adapté des patches Vencord/YABDP4Nitro).
+Plugin BetterDiscord qui débloque côté client les avantages Nitro dans Discord : statut premium simulé, emojis/stickers du sélecteur, badges de profil, limite d'upload augmentée dans l'UI, et **stream en qualité Nitro** (déblocage adapté des patches Vencord/YABDP4Nitro).
 
 > Fork local maintenu par **agonn**, basé sur le plugin FakeNitro pour BetterDiscord.
 
@@ -11,7 +11,6 @@ Plugin BetterDiscord qui débloque côté client les avantages Nitro dans Discor
 - **Upload** : limite d'envoi portée à 100 Mo dans l'interface (la limite réelle reste celle du serveur).
 - **Badges** : badges Nitro, early supporter et Boost (durée réglable, rotation optionnelle) sur votre profil.
 - **Stream qualité Nitro** : validateur `canStreamWithSettings` forcé à vrai, caps bitrate effacés sur la connexion (`updateVideoQuality`), suppression de l'upsell dans le modal Go Live — les options 1080p/1440p et hautes fréquences deviennent sélectionnables.
-- **Thèmes de profil** : couleurs de thème personnalisées appliquées localement.
 
 ## Limites
 

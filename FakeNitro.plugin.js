@@ -39,8 +39,6 @@ const config = {
             "Unlocked animated emoji usage",
             "Unlocked higher file upload size",
             "Added monthly badge rotation",
-            "Added custom profile themes",
-            "Added custom tag styles"
         ]
     }],
     defaultConfig: [{
@@ -128,7 +126,7 @@ const SETTINGS_PANEL_CSS = `
             `;
 const ACTIVE_NITRO_FEATURES = [
     "Nitro Badge Display", "Server Boost Badge", "Custom Emoji Anywhere",
-    "Animated Emoji Usage", "100MB Upload Size", "Custom Profile Themes", "Custom Tag Styles"
+    "Animated Emoji Usage", "100MB Upload Size"
 ];
 
 module.exports = class FakeNitro {
