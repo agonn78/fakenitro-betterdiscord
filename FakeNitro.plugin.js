@@ -75,6 +75,62 @@ const config = {
     }]
 };
 
+const SETTINGS_PANEL_CSS = `
+                .fake-nitro-settings {
+                    padding: 16px;
+                    color: var(--text-normal);
+                }
+                .setting-item {
+                    margin-bottom: 16px;
+                }
+                .setting-item label {
+                    display: block;
+                    margin-bottom: 8px;
+                    font-weight: 500;
+                }
+                .setting-item select,
+                .setting-item input {
+                    background: var(--background-secondary);
+                    border: none;
+                    color: var(--text-normal);
+                    padding: 8px;
+                    border-radius: 4px;
+                    width: 200px;
+                }
+                .setting-item .note {
+                    margin-top: 4px;
+                    font-size: 12px;
+                    color: var(--text-muted);
+                }
+                .nitro-features {
+                    background: var(--background-secondary);
+                    padding: 16px;
+                    border-radius: 8px;
+                    margin-bottom: 20px;
+                }
+                .nitro-features h3 {
+                    margin-top: 0;
+                }
+                .feature-list {
+                    list-style: none;
+                    padding-left: 0;
+                }
+                .feature-list li {
+                    margin-bottom: 8px;
+                    display: flex;
+                    align-items: center;
+                }
+                .feature-list li:before {
+                    content: "✓";
+                    color: var(--text-positive);
+                    margin-right: 8px;
+                }
+            `;
+const ACTIVE_NITRO_FEATURES = [
+    "Nitro Badge Display", "Server Boost Badge", "Custom Emoji Anywhere",
+    "Animated Emoji Usage", "100MB Upload Size", "Custom Profile Themes", "Custom Tag Styles"
+];
+
 module.exports = class FakeNitro {
     constructor() {
         this.initialized = false;
@@ -85,7 +141,7 @@ module.exports = class FakeNitro {
 
     start() {
         try {
-            this.initialize();
+            this._initialize();
             this.showToast("FakeNitro activated!", {type: "success"});
         } catch (err) {
             console.error("FakeNitro: Failed to start -", err);
@@ -115,15 +171,10 @@ module.exports = class FakeNitro {
             // Clean up patches safely
             BdApi.Patcher.unpatchAll(CALLER_NAME);
 
-            // Reset user object safely
-            const UserStore = this.modules?.UserStore;
-            if (UserStore) {
-                const user = UserStore.getCurrentUser();
-                if (user) {
-                    delete user.premiumType;
-                    delete user.premium;
-                }
-            }
+            // Retire les globaux premium poses par _patchPremiumEntitlements
+            delete window.isPremium;
+            delete window.isNitroUser;
+            delete window.hasPremium;
 
             this.initialized = false;
         } catch (err) {
@@ -131,7 +182,7 @@ module.exports = class FakeNitro {
         }
     }
 
-    initialize() {
+    _initialize() {
         if (this.initialized) return;
 
         try {
@@ -163,20 +214,10 @@ module.exports = class FakeNitro {
             this._patchProfileBadges();
             this._patchStreamQuality();
 
-            if (this.getSettings().rotateBadges) {
+            if (this._readSettings().rotateBadges) {
                 this._startBadgeRotation();
             }
 
-            // Force Discord to update
-            const fluxDispatcher = this.modules.fluxDispatcher;
-            if (fluxDispatcher) {
-                try {
-                    fluxDispatcher.dispatch({
-                        type: "USER_PROFILE_UPDATE",
-                        user: this.modules.currentUserStore.getCurrentUser()
-                    });
-                } catch (e) { console.warn("FakeNitro: dispatch ignore -", e.message); }
-            }
 
             this.initialized = true;
             console.log("FakeNitro: Successfully initialized");
@@ -230,15 +271,15 @@ module.exports = class FakeNitro {
             ];
 
             // Patch each module's prototype instead of the module directly
-            premiumModules.forEach(module => {
-                if (!module) return;
+            premiumModules.forEach(premiumModule => {
+                if (!premiumModule) return;
                 
-                const prototype = Object.getPrototypeOf(module);
-                if (!prototype) return;
+                const modulePrototype = Object.getPrototypeOf(premiumModule);
+                if (!modulePrototype) return;
 
-                PREMIUM_CHECK_METHODS.forEach(method => {
-                    if (prototype[method]) {
-                        BdApi.Patcher.after(CALLER_NAME, prototype, method, () => true);
+                PREMIUM_CHECK_METHODS.forEach(checkMethodName => {
+                    if (modulePrototype[checkMethodName]) {
+                        BdApi.Patcher.after(CALLER_NAME, modulePrototype, checkMethodName, () => true);
                     }
                 });
             });
@@ -329,7 +370,7 @@ module.exports = class FakeNitro {
         if (!declarations) return undefined;
         for (const key in declarations) {
             try {
-                if (predicate(declarations[key])) return { key, module: declarations };
+                if (predicate(declarations[key])) return { exportName: key, declarations };
             } catch (err) {}
         }
         return undefined;
@@ -339,19 +380,19 @@ module.exports = class FakeNitro {
         try {
             const validatorModule = BdApi.Webpack.getBySource ? BdApi.Webpack.getBySource("canStreamWithSettings", { raw: true }) : null;
             const matchesValidator = (candidate) => typeof candidate === "function" && candidate.toString().includes("canStreamWithSettings");
-            let found = this._findDeclarationKey(validatorModule?.declarations, matchesValidator);
+            let validatorPatchTarget = this._findDeclarationKey(validatorModule?.declarations, matchesValidator);
             if (!found) {
                 const fallbackModule = BdApi.Webpack.getModule(m => {
                     try { return Object.values(m || {}).some(matchesValidator); } catch (err) { return false; }
                 });
-                found = this._findDeclarationKey(fallbackModule, matchesValidator);
+                validatorPatchTarget = this._findDeclarationKey(fallbackModule, matchesValidator);
             }
             if (!found) {
                 logStreamDebug("validator introuvable");
                 return false;
             }
-            BdApi.Patcher.instead(CALLER_NAME, found.module, found.key, () => true);
-            logStreamDebug("validator canStreamWithSettings patche (cle " + found.key + ")");
+            BdApi.Patcher.instead(CALLER_NAME, validatorPatchTarget.declarations, validatorPatchTarget.exportName, () => true);
+            logStreamDebug("validator canStreamWithSettings patche (cle " + validatorPatchTarget.exportName + ")");
             return true;
         } catch (err) {
             logStreamDebug("validator FAIL: " + err.message);
@@ -363,11 +404,11 @@ module.exports = class FakeNitro {
         try {
             let connectionClass = null;
             try {
-                const byPrototype = BdApi.Webpack.Filters?.byPrototypeKeys
+                const moduleByPrototypeKeys = BdApi.Webpack.Filters?.byPrototypeKeys
                     ? BdApi.Webpack.getModule(BdApi.Webpack.Filters.byPrototypeKeys("updateVideoQuality"))
                     : null;
-                if (byPrototype?.prototype?.updateVideoQuality) connectionClass = byPrototype;
-                else if (byPrototype?.default?.prototype?.updateVideoQuality) connectionClass = byPrototype.default;
+                if (moduleByPrototypeKeys?.prototype?.updateVideoQuality) connectionClass = moduleByPrototypeKeys;
+                else if (moduleByPrototypeKeys?.default?.prototype?.updateVideoQuality) connectionClass = moduleByPrototypeKeys.default;
             } catch (err) {}
             if (!connectionClass) {
                 const fallbackModule = BdApi.Webpack.getModule(m => {
@@ -437,9 +478,9 @@ module.exports = class FakeNitro {
             const userProfileStore = this.modules.userProfileStore;
 
             if (badgeModule?.default) {
-                BdApi.Patcher.after(CALLER_NAME, badgeModule.default, "getBadges", this._addBadges.bind(this));
+                BdApi.Patcher.after(CALLER_NAME, badgeModule.default, "getBadges", this._injectFakeBadges.bind(this));
             } else if (badgeModule) {
-                BdApi.Patcher.after(CALLER_NAME, badgeModule, "getBadges", this._addBadges.bind(this));
+                BdApi.Patcher.after(CALLER_NAME, badgeModule, "getBadges", this._injectFakeBadges.bind(this));
             }
 
             if (userProfileStore) {
@@ -449,38 +490,40 @@ module.exports = class FakeNitro {
                     result.premiumType = 2;
                     result.premiumSince = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000);
                     result.nitroBoost = {
-                        months: parseInt(this.getSettings().boostMonths),
+                        months: parseInt(this._readSettings().boostMonths),
                         active: true
                     };
                     return result;
                 });
             }
 
-            this._forceUpdateBadges();
+            this._emitProfileBadgeUpdates();
         } catch (err) {
             console.error("Failed to patch badges:", err);
         }
     }
 
-    _addBadges(_thisArg, [user], badgesResult) {
-        if (!this.getSettings().showBadges) return badgesResult;
+    _injectFakeBadges(_thisArg, [user], badgesResult) {
+        const currentSettings = this._readSettings();
+        if (!currentSettings.showBadges) return badgesResult;
         if (user?.id !== this.modules.currentUserStore?.getCurrentUser()?.id) return badgesResult;
 
         const badges = Array.isArray(badgesResult) ? badgesResult : [];
-        const boostMonths = parseInt(this.getSettings().boostMonths);
+        const boostMonths = parseInt(currentSettings.boostMonths);
 
         if (!badges.includes("premium")) badges.push("premium");
         if (!badges.includes("premium_early_supporter")) badges.push("premium_early_supporter");
 
         if (boostMonths > 0) {
-            const boostBadge = `premium_guild_subscription_${boostMonths}`;
-            if (!badges.includes(boostBadge)) badges.push(boostBadge);
+            const boostBadgeName = `premium_guild_subscription_${boostMonths}`;
+            if (!badges.includes(boostBadgeName)) badges.push(boostBadgeName);
         }
 
         return badges;
     }
 
-    _forceUpdateBadges() {
+
+    _emitProfileBadgeUpdates() {
         const fluxDispatcher = this.modules.fluxDispatcher;
         if (!fluxDispatcher) return;
 
@@ -494,22 +537,23 @@ module.exports = class FakeNitro {
         }
     }
 
+
     _startBadgeRotation() {
         try {
             if (this.badgeRotationInterval) {
                 clearInterval(this.badgeRotationInterval);
             }
 
-            let currentIndex = BOOST_MONTH_LEVELS.indexOf(this.getSettings().boostMonths);
+            let currentIndex = BOOST_MONTH_LEVELS.indexOf(this._readSettings().boostMonths);
 
             this.badgeRotationInterval = setInterval(() => {
                 try {
                     currentIndex = (currentIndex + 1) % BOOST_MONTH_LEVELS.length;
-                    const settings = this.getSettings();
+                    const settings = this._readSettings();
                     settings.boostMonths = BOOST_MONTH_LEVELS[currentIndex];
                     BdApi.Data.save(CALLER_NAME, "settings", settings);
                     this._settingsCache = settings;
-                    this._forceUpdateBadges();
+                    this._emitProfileBadgeUpdates();
                 } catch (err) {
                     console.error("Error in badge rotation:", err);
                     clearInterval(this.badgeRotationInterval);
@@ -520,7 +564,7 @@ module.exports = class FakeNitro {
         }
     }
 
-    getSettings() {
+    _readSettings() {
         if (!this._settingsCache) {
             const defaults = config.defaultConfig.reduce((acc, curr) => {
                 acc[curr.id] = curr.value;
@@ -531,7 +575,7 @@ module.exports = class FakeNitro {
         return Object.assign({}, this._settingsCache);
     }
 
-    saveSettings(settings) {
+    _writeSettings(settings) {
         BdApi.Data.save(CALLER_NAME, "settings", settings);
         this._settingsCache = Object.assign({}, settings);
         this.stop();
@@ -539,119 +583,72 @@ module.exports = class FakeNitro {
     }
 
     getSettingsPanel() {
-        const settings = this.getSettings();
-        
+        const currentSettings = this._readSettings();
+
         const panel = document.createElement("div");
         panel.className = "fake-nitro-settings";
-        panel.innerHTML = `
-            <style>
-                .fake-nitro-settings {
-                    padding: 16px;
-                    color: var(--text-normal);
-                }
-                .setting-item {
-                    margin-bottom: 16px;
-                }
-                .setting-item label {
-                    display: block;
-                    margin-bottom: 8px;
-                    font-weight: 500;
-                }
-                .setting-item select,
-                .setting-item input {
-                    background: var(--background-secondary);
-                    border: none;
-                    color: var(--text-normal);
-                    padding: 8px;
-                    border-radius: 4px;
-                    width: 200px;
-                }
-                .setting-item .note {
-                    margin-top: 4px;
-                    font-size: 12px;
-                    color: var(--text-muted);
-                }
-                .nitro-features {
-                    background: var(--background-secondary);
-                    padding: 16px;
-                    border-radius: 8px;
-                    margin-bottom: 20px;
-                }
-                .nitro-features h3 {
-                    margin-top: 0;
-                }
-                .feature-list {
-                    list-style: none;
-                    padding-left: 0;
-                }
-                .feature-list li {
-                    margin-bottom: 8px;
-                    display: flex;
-                    align-items: center;
-                }
-                .feature-list li:before {
-                    content: "✓";
-                    color: var(--text-positive);
-                    margin-right: 8px;
-                }
-            </style>
-            <div class="nitro-features">
-                <h3>Active Nitro Features</h3>
-                <ul class="feature-list">
-                    <li>Nitro Badge Display</li>
-                    <li>Server Boost Badge</li>
-                    <li>Custom Emoji Anywhere</li>
-                    <li>Animated Emoji Usage</li>
-                    <li>100MB Upload Size</li>
-                    <li>Custom Profile Themes</li>
-                    <li>Custom Tag Styles</li>
-                </ul>
-            </div>
-            <div class="settings-section">
-                <div class="setting-item">
-                    <label>
-                        <input type="checkbox" id="showBadges" ${settings.showBadges ? 'checked' : ''}>
-                        Show Nitro Badges
-                    </label>
-                    <div class="note">Display Nitro and Boost badges on your profile</div>
-                </div>
-                <div class="setting-item">
-                    <label>
-                        <input type="checkbox" id="rotateBadges" ${settings.rotateBadges ? 'checked' : ''}>
-                        Rotate Boost Badge
-                    </label>
-                    <div class="note">Changes boost months badge periodically</div>
-                </div>
-                <div class="setting-item">
-                    <label>Boost Badge Months</label>
-                    <select id="boostMonths">
-                        ${config.defaultConfig.find(c => c.id === 'boostMonths').options.map(opt => 
-                            `<option value="${opt.value}" ${settings.boostMonths === opt.value ? 'selected' : ''}>
-                                ${opt.label}
-                            </option>`
-                        ).join('')}
-                    </select>
-                    <div class="note">Select your preferred boost duration badge</div>
-                </div>
-            </div>
-        `;
 
-        // Add event listeners
-        const updateSettings = () => {
-            const newSettings = {
-                showBadges: panel.querySelector("#showBadges").checked,
-                rotateBadges: panel.querySelector("#rotateBadges").checked,
-                boostMonths: panel.querySelector("#boostMonths").value
-            };
-            this.saveSettings(newSettings);
-        };
+        const styleElement = document.createElement("style");
+        styleElement.textContent = SETTINGS_PANEL_CSS;
+        panel.appendChild(styleElement);
 
-        panel.querySelectorAll("select, input").forEach(element => {
-            element.addEventListener("change", updateSettings);
-        });
+        const featuresBox = document.createElement("div");
+        featuresBox.className = "nitro-features";
+        featuresBox.innerHTML = "<h3>Active Nitro Features</h3><ul class=\"feature-list\">" +
+            ACTIVE_NITRO_FEATURES.map(featureName => `<li>${featureName}</li>`).join("") +
+            "</ul>";
+        panel.appendChild(featuresBox);
 
+        const controlsSection = document.createElement("div");
+        controlsSection.className = "settings-section";
+
+        for (const settingDefinition of config.defaultConfig) {
+            const settingItem = document.createElement("div");
+            settingItem.className = "setting-item";
+
+            const settingLabel = document.createElement("label");
+            settingLabel.textContent = settingDefinition.name;
+
+            let settingControl;
+            if (settingDefinition.type === "dropdown") {
+                settingControl = document.createElement("select");
+                for (const option of settingDefinition.options) {
+                    const optionElement = document.createElement("option");
+                    optionElement.value = option.value;
+                    optionElement.textContent = option.label;
+                    optionElement.selected = currentSettings[settingDefinition.id] === option.value;
+                    settingControl.appendChild(optionElement);
+                }
+                settingItem.appendChild(settingLabel);
+                settingItem.appendChild(settingControl);
+            } else {
+                settingControl = document.createElement("input");
+                settingControl.type = "checkbox";
+                settingControl.checked = !!currentSettings[settingDefinition.id];
+                settingLabel.prepend(settingControl);
+                settingItem.appendChild(settingLabel);
+            }
+
+            const settingNote = document.createElement("div");
+            settingNote.className = "note";
+            settingNote.textContent = settingDefinition.note;
+            settingItem.appendChild(settingNote);
+
+            const settingId = settingDefinition.id;
+            settingControl.addEventListener("change", () => {
+                const updatedSettings = this._readSettings();
+                updatedSettings[settingId] = settingDefinition.type === "dropdown" ? settingControl.value : settingControl.checked;
+                this._writeSettings(updatedSettings);
+            });
+
+            controlsSection.appendChild(settingItem);
+        }
+
+        panel.appendChild(controlsSection);
         return panel;
     }
+
+
 
     getName() { return config.info.name; }
     getAuthor() { return config.info.authors.map(a => a.name).join(", "); }
