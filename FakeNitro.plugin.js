@@ -6,7 +6,6 @@
  * @website https://github.com/agonn78/BetterDiscord-Plugins
  * @source https://raw.githubusercontent.com/agonn78/BetterDiscord-Plugins/main/FakeNitro/FakeNitro.plugin.js
  * @updateUrl https://raw.githubusercontent.com/agonn78/BetterDiscord-Plugins/main/FakeNitro/FakeNitro.plugin.js
- * @require https://raw.githubusercontent.com/agonn78/agonn78Library/main/agonn78Library.plugin.js
  */
 // Fork local modifie par agonn - base sur FakeNitro d'agonn78 (stream quality adapte de Vencord/YABDP4Nitro).
 
@@ -21,7 +20,6 @@ const config = {
         description: "Unlock Nitro perks and display Nitro badges (visible to BetterDiscord users only)",
         github: "https://github.com/agonn78/BetterDiscord-Plugins",
         github_raw: "https://raw.githubusercontent.com/agonn78/BetterDiscord-Plugins/main/FakeNitro/FakeNitro.plugin.js",
-        dependencies: ["agonn78Library"]
     },
     changelog: [{
         title: "Initial Release",
@@ -77,29 +75,24 @@ module.exports = class FakeNitro {
     }
 
     start() {
-        if (window.agonn78Lib && !window.EnyLib) window.EnyLib = window.agonn78Lib;
-        if (window.EnyLib && !window.EnyLib.ui) {
-            window.EnyLib.ui = {
-                showToast: (message, options = {}) => {
-                    try {
-                        const toast = window.EnyLib.Components.createToast(message, options);
-                        if (toast && typeof toast.show === "function") toast.show();
-                    } catch (e) { console.log("[FakeNitro]", message); }
-                }
-            };
-        }
-        if (!window.EnyLib) {
-            this.showLibraryMissingDialog();
-            return;
-        }
-        
         try {
             this.initialize();
-            EnyLib.ui.showToast("FakeNitro activated!", {type: "success"});
+            this.showToast("FakeNitro activated!", {type: "success"});
         } catch (err) {
             console.error("FakeNitro: Failed to start -", err);
-            EnyLib.ui.showToast("Failed to start FakeNitro", {type: "error"});
+            this.showToast("Failed to start FakeNitro", {type: "error"});
         }
+    }
+
+    showToast(message, options = {}) {
+        try {
+            const show = BdApi.UI?.showToast ?? BdApi.showToast;
+            if (typeof show === "function") {
+                show.call(BdApi.UI ?? BdApi, message, options);
+                return;
+            }
+        } catch (e) {}
+        console.log("[FakeNitro]", message);
     }
 
     stop() {
@@ -652,42 +645,6 @@ module.exports = class FakeNitro {
         });
 
         return panel;
-    }
-
-    showLibraryMissingDialog() {
-        const downloadLibrary = () => {
-            require("request").get("https://raw.githubusercontent.com/agonn78/agonn78Library/main/agonn78Library.plugin.js", (error, response, body) => {
-                if (error) {
-                    (BdApi.UI?.showToast ?? BdApi.showToast).call(BdApi.UI ?? BdApi, "Failed to download library!", { type: "error" });
-                    return;
-                }
-                
-                require("fs").writeFile(
-                    require("path").join(BdApi.Plugins.folder, "agonn78Library.plugin.js"),
-                    body, 
-                    (err) => {
-                        if (err) {
-                            (BdApi.UI?.showToast ?? BdApi.showToast).call(BdApi.UI ?? BdApi, "Failed to save library!", { type: "error" });
-                            return;
-                        }
-                        (BdApi.UI?.showToast ?? BdApi.showToast).call(BdApi.UI ?? BdApi, "Successfully installed agonn78Library! Please reload Discord.", {
-                            type: "success",
-                            timeout: 10000
-                        });
-                    }
-                );
-            });
-        };
-
-        (BdApi.UI?.showConfirmationModal ?? BdApi.showConfirmationModal).call(BdApi.UI ?? BdApi, 
-            "Library Missing", 
-            `The library plugin agonn78Library required for ${config.info.name} is missing. Click Download Now to install it.`,
-            {
-                confirmText: "Download Now",
-                cancelText: "Cancel",
-                onConfirm: downloadLibrary
-            }
-        );
     }
 
     getName() { return config.info.name; }
