@@ -3,11 +3,11 @@
  * @author agonn
  * @description Unlock Nitro perks and display Nitro badges (visible to BetterDiscord users only)
  * @version 1.0.0
- * @website https://github.com/agonn78/BetterDiscord-Plugins
- * @source https://raw.githubusercontent.com/agonn78/BetterDiscord-Plugins/main/FakeNitro/FakeNitro.plugin.js
- * @updateUrl https://raw.githubusercontent.com/agonn78/BetterDiscord-Plugins/main/FakeNitro/FakeNitro.plugin.js
+ * @website https://github.com/agonn78/fakenitro-betterdiscord
+ * @source https://raw.githubusercontent.com/agonn78/fakenitro-betterdiscord/main/FakeNitro.plugin.js
+ * @updateUrl https://raw.githubusercontent.com/agonn78/fakenitro-betterdiscord/main/FakeNitro.plugin.js
  */
-// Fork local modifie par agonn - base sur FakeNitro d'agonn78 (stream quality adapte de Vencord/YABDP4Nitro).
+// Fork local modifie par agonn - base sur FakeNitro (stream quality adapte de Vencord/YABDP4Nitro).
 
 const config = {
     info: {
@@ -18,8 +18,8 @@ const config = {
         }],
         version: "1.0.0",
         description: "Unlock Nitro perks and display Nitro badges (visible to BetterDiscord users only)",
-        github: "https://github.com/agonn78/BetterDiscord-Plugins",
-        github_raw: "https://raw.githubusercontent.com/agonn78/BetterDiscord-Plugins/main/FakeNitro/FakeNitro.plugin.js",
+        github: "https://github.com/agonn78/fakenitro-betterdiscord",
+        github_raw: "https://raw.githubusercontent.com/agonn78/fakenitro-betterdiscord/main/FakeNitro.plugin.js",
     },
     changelog: [{
         title: "Initial Release",
